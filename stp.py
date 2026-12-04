@@ -75,6 +75,9 @@ class STP:
         # repair can modify its input, so preserve the raw search coordinates.
         return np.asarray(self.transform.repair(raw.copy()), dtype=np.float64)
 
+    def _draw_direction(self):
+        return self.rng.randn(self.raw.size)
+
     @torch.no_grad()
     def __call__(self, audio, video):
         if len(audio) == 0 or len(audio) != len(video):
@@ -101,7 +104,7 @@ class STP:
         best_loss, best_state, best_probabilities = score(self.raw)
         for _ in range(ROUNDS):
             center = self.raw
-            direction = self.rng.randn(center.size)
+            direction = self._draw_direction()
             for candidate in (center + direction, center - direction):
                 loss, state, probabilities = score(candidate)
                 if loss < best_loss:
@@ -127,3 +130,26 @@ class SharedIncrementSTP(STP):
     def _decode(self, raw):
         full_prompt = self.initial_raw + raw.reshape(2, 1, -1)
         return super()._decode(full_prompt.ravel())
+
+
+class GlobalSharedIncrementSTP(STP):
+    """Search one common offset for all audio and video prompt tokens."""
+
+    def __init__(self, model, prompt_seed=2026, search_seed=2020):
+        super().__init__(model, prompt_seed, search_seed)
+        self.initial_tokens = super()._decode(self.raw).reshape(2 * TOKENS_PER_MODALITY, -1)
+        # Bound the offset once, so boundary repair preserves equality of the increments.
+        lower = (-3.0 - self.initial_tokens).max(axis=0)
+        upper = (3.0 - self.initial_tokens).min(axis=0)
+        self.transform = cma.BoundTransform([lower, upper])
+        self.raw = np.zeros(self.initial_tokens.shape[-1], dtype=np.float64)
+
+    def _decode(self, raw):
+        return (self.initial_tokens + super()._decode(raw)).ravel()
+
+    def _draw_direction(self):
+        reference = self.rng.randn(self.initial_tokens.size).reshape(self.initial_tokens.shape)
+        direction = reference.mean(axis=0)
+        # Match the norm of the full Gaussian draw after repeating the direction across tokens.
+        expanded_norm = math.sqrt(len(reference)) * np.linalg.norm(direction)
+        return direction * (np.linalg.norm(reference) / expanded_norm)
