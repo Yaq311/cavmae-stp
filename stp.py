@@ -71,6 +71,9 @@ class STP:
         self.raw = self.transform.inverse(initial_prompt(model, prompt_seed))
         self.rng = np.random.RandomState(search_seed)
 
+    def _sample_direction(self):
+        return self.rng.randn(self.raw.size)
+
     def _decode(self, raw):
         # repair can modify its input, so preserve the raw search coordinates.
         return np.asarray(self.transform.repair(raw.copy()), dtype=np.float64)
@@ -101,7 +104,7 @@ class STP:
         best_loss, best_state, best_probabilities = score(self.raw)
         for _ in range(ROUNDS):
             center = self.raw
-            direction = self.rng.randn(center.size)
+            direction = self._sample_direction()
             for candidate in (center + direction, center - direction):
                 loss, state, probabilities = score(candidate)
                 if loss < best_loss:
@@ -123,6 +126,11 @@ class SharedIncrementSTP(STP):
         super().__init__(model, prompt_seed, search_seed)
         self.initial_raw = self.raw.reshape(2, TOKENS_PER_MODALITY, -1)
         self.raw = np.zeros(2 * self.initial_raw.shape[-1], dtype=np.float64)
+
+    def _sample_direction(self):
+        token_width = self.initial_raw.shape[-1]
+        # Sample one independent standard Gaussian vector per modality.
+        return self.rng.standard_normal((2, token_width)).ravel()
 
     def _decode(self, raw):
         full_prompt = self.initial_raw + raw.reshape(2, 1, -1)
