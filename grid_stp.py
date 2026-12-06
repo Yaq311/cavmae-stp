@@ -85,12 +85,7 @@ class GridSharedIncrementSTP(GridSTP):
     """Share one raw-coordinate increment across each modality's three tokens."""
 
     def _draw_direction(self):
-        direction = super()._draw_direction().reshape(2, TOKENS_PER_MODALITY, -1)
-        mean_direction = direction.mean(axis=1, keepdims=True)
-        shared = np.repeat(mean_direction, TOKENS_PER_MODALITY, axis=1).reshape(2, -1)
-        norms = np.linalg.norm(shared, axis=1)
-        if (norms <= 1e-12).any():
-            raise FloatingPointError("Degenerate shared search direction")
-        # Match each modality's raw step RMS to the corresponding full search draw.
-        shared *= (np.linalg.norm(direction.reshape(2, -1), axis=1) / norms)[:, None]
+        token_width = self.raw.size // (2 * TOKENS_PER_MODALITY)
+        directions = self.rng.standard_normal((2, token_width))
+        shared = np.repeat(directions[:, None, :], TOKENS_PER_MODALITY, axis=1)
         return shared.ravel()
