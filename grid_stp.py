@@ -17,8 +17,17 @@ FUSIONS_PER_BATCH = 2 + ROUNDS * len(CANDIDATES)
 class GridSTP(STP):
     """Search independent audio and video directions at each round."""
 
+    use_weak_view = True
+
+    @property
+    def encodings_per_modality(self):
+        return ENCODINGS_PER_MODALITY - (not self.use_weak_view)
+
     def _draw_direction(self):
         return self.rng.randn(self.raw.size)
+
+    def _continuation(self, selected, losses, previous_raw):
+        return None
 
     @torch.no_grad()
     def __call__(self, audio, video):
@@ -53,8 +62,14 @@ class GridSTP(STP):
         incumbent = encode(patches, self.raw)
         best_probabilities, initial_loss = score(incumbent)
         best_loss = initial_loss.item()
-        for _ in range(ROUNDS):
+        pending = None
+        for index in range(ROUNDS):
             direction = self._draw_direction()
+            using_history = pending is not None
+            if using_history:
+                modality, displacement = pending
+                direction[modality] = displacement
+                pending = None
             raw_options = {"0": self.raw, "+": self.raw + direction, "-": self.raw - direction}
             encodings = {
                 "0": incumbent,
@@ -72,13 +87,19 @@ class GridSTP(STP):
                 incumbent = encodings[a][0], encodings[v][1]
                 best_loss = losses[winner]
                 best_probabilities = outputs[winner - 1][0]
+                if not using_history and index + 1 < ROUNDS:
+                    pending = self._continuation(a + v, losses, raw_options["0"])
 
-        augmented = self.model.embed_foa_inputs(*weak_view(audio, video))
-        augmented_probabilities, _ = score(encode(augmented, self.raw))
-        if (encoding_pairs, fusions) != (ENCODINGS_PER_MODALITY, FUSIONS_PER_BATCH):
+        if self.use_weak_view:
+            augmented = self.model.embed_foa_inputs(*weak_view(audio, video))
+            augmented_probabilities, _ = score(encode(augmented, self.raw))
+            logp = fuse_predictions(best_probabilities, augmented_probabilities)
+        else:
+            logp = best_probabilities.clamp_min(torch.finfo(best_probabilities.dtype).tiny).log()
+        expected_fusions = FUSIONS_PER_BATCH - (not self.use_weak_view)
+        if (encoding_pairs, fusions) != (self.encodings_per_modality, expected_fusions):
             raise RuntimeError(f"Unexpected grid budget: {encoding_pairs} encoding pairs, {fusions} fusions")
-        fused = fuse_predictions(best_probabilities, augmented_probabilities)
-        return fused, best_probabilities, fusions
+        return logp, best_probabilities, fusions
 
 
 class GridSharedIncrementSTP(GridSTP):
@@ -89,3 +110,31 @@ class GridSharedIncrementSTP(GridSTP):
         directions = self.rng.standard_normal((2, token_width))
         shared = np.repeat(directions[:, None, :], TOKENS_PER_MODALITY, axis=1)
         return shared.ravel()
+
+
+class GridAxisHistorySTP(GridSharedIncrementSTP):
+    """Reuse the accepted displacement of one modality for one search round."""
+
+    use_weak_view = False
+
+    def _continuation(self, selected, losses, previous_raw):
+        if "0" not in selected:
+            return None
+
+        reversed_signs = selected.translate(str.maketrans("+-", "-+"))
+        initial = losses[0]
+        accepted = losses[1 + CANDIDATES.index(selected)]
+        reverse = losses[1 + CANDIDATES.index(reversed_signs)]
+        curvature = accepted + reverse - 2 * initial
+        slope = (accepted - reverse) / 2 + curvature
+        epsilon = 1e-6
+        if slope >= -epsilon or (curvature > epsilon and -slope / curvature < 0.25):
+            return None
+
+        width = self.raw.size // 2
+        start = 0 if selected[0] != "0" else width
+        first_token = slice(start, start + width // TOKENS_PER_MODALITY)
+        displacement = self.raw[first_token] - previous_raw[first_token]
+        if np.any(displacement):
+            return slice(start, start + width), np.tile(displacement, TOKENS_PER_MODALITY)
+        return None

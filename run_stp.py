@@ -29,7 +29,7 @@ def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--method", choices=("stp8_ensemble", "similarity_transfer", "shared_increment",
-                             "stp8_grid3_full", "stp8_grid3_shared"),
+                             "stp8_grid3_full", "stp8_grid3_shared", "stp8_grid3_axis_history"),
         default="stp8_ensemble",
     )
     parser.add_argument("--corruption-modality", required=True, choices=CORRUPTIONS)
@@ -79,7 +79,7 @@ def main():
     from torch.nn.modules.utils import consume_prefix_in_state_dict_if_present
 
     from dataloader import AudiosetDataset
-    from grid_stp import ENCODINGS_PER_MODALITY, GridSharedIncrementSTP, GridSTP
+    from grid_stp import GridAxisHistorySTP, GridSharedIncrementSTP, GridSTP
     from models import CAVMAEFT
     from similarity_transfer import SimilarityTransfer
     from stp import STP, SharedIncrementSTP
@@ -90,6 +90,7 @@ def main():
         "shared_increment": SharedIncrementSTP,
         "stp8_grid3_full": GridSTP,
         "stp8_grid3_shared": GridSharedIncrementSTP,
+        "stp8_grid3_axis_history": GridAxisHistorySTP,
     }[args.method]
 
     device = torch.device(args.device)
@@ -129,8 +130,8 @@ def main():
             "single_view_accuracy": 100 * single_correct / samples,
         }
         if isinstance(adapter, GridSTP):
-            row.update(audio_encodings_per_batch=ENCODINGS_PER_MODALITY,
-                       video_encodings_per_batch=ENCODINGS_PER_MODALITY,
+            row.update(audio_encodings_per_batch=adapter.encodings_per_modality,
+                       video_encodings_per_batch=adapter.encodings_per_modality,
                        fusions_per_batch=forwards // batches, total_fusions=forwards)
         else:
             row.update(forwards_per_batch=forwards // batches, total_forwards=forwards)
